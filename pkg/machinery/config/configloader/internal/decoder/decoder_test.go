@@ -186,7 +186,50 @@ test: true
 extra: fail
 `),
 			expected:    nil,
-			expectedErr: "error decoding document v1alpha1/mock/ (line 2): unknown keys found during decoding:\nextra: fail\n",
+			expectedErr: "error decoding document v1alpha1/mock/ (line 2): unknown keys found during decoding:\nextra: <redacted>\n",
+		},
+		{
+			name: "extra field values and comments are redacted",
+			source: []byte(`---
+kind: mock
+apiVersion: v1alpha2
+map:
+  first:
+    test: true
+    # super-secret-comment
+    token: &tok super-secret-token # super-secret-line-comment
+    key: |
+      -----BEGIN PRIVATE KEY-----
+      super-secret-key
+      -----END PRIVATE KEY-----
+    ref: *tok
+    int: 42
+    empty: null
+    tagged: !!null super-secret-tagged
+    nested:
+      - super-secret-list-item
+`),
+			expected: nil,
+			expectedErr: "error decoding document v1alpha2/mock/ (line 2): unknown keys found during decoding:\nmap:\n    first:\n" +
+				"        empty: <redacted>\n        int: <redacted>\n        key: <redacted>\n        nested:\n            - <redacted>\n" +
+				"        ref: *tok\n        tagged: <redacted>\n        token: &tok <redacted>\n",
+		},
+		{
+			name: "misplaced v1alpha1 secret is redacted",
+			source: []byte(`---
+version: v1alpha1
+machine:
+  type: controlplane
+  token: abcdef.0123456789abcdef
+  kubelet:
+    skipNodeRegistration: true
+    secretboxEncryptionSecret: c3VwZXItc2VjcmV0LXNlY3JldGJveC1rZXk=
+cluster:
+  allowSchedulingOnControlPlanes: true
+`),
+			expected: nil,
+			expectedErr: "error decoding document /v1alpha1/ (line 2): unknown keys found during decoding:\n" +
+				"machine:\n    kubelet:\n        secretboxEncryptionSecret: <redacted>\n",
 		},
 		{
 			name: "extra fields in map",
@@ -199,7 +242,7 @@ map:
     extra: me
 `),
 			expected:    nil,
-			expectedErr: "error decoding document v1alpha2/mock/ (line 2): unknown keys found during decoding:\nmap:\n    first:\n        extra: me\n",
+			expectedErr: "error decoding document v1alpha2/mock/ (line 2): unknown keys found during decoding:\nmap:\n    first:\n        extra: <redacted>\n",
 		},
 		{
 			name: "extra fields in slice",
@@ -213,7 +256,7 @@ slice:
     fields: here
 `),
 			expected:    nil,
-			expectedErr: "error decoding document v1alpha2/mock/ (line 2): unknown keys found during decoding:\nslice:\n    - fields: here\n      more: extra\n      not: working\n",
+			expectedErr: "error decoding document v1alpha2/mock/ (line 2): unknown keys found during decoding:\nslice:\n    - fields: <redacted>\n      more: <redacted>\n      not: <redacted>\n",
 		},
 		{
 			name: "extra zero fields in map",
@@ -430,6 +473,7 @@ test: true
 				assert.NoError(t, err)
 			} else {
 				assert.EqualError(t, err, tt.expectedErr)
+				assert.NotContains(t, err.Error(), "super-secret")
 			}
 		})
 	}
