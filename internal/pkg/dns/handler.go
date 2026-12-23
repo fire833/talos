@@ -13,6 +13,7 @@ import (
 	"github.com/miekg/dns"
 	"github.com/siderolabs/gen/xiter"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 // Upstream is the abstraction used by [Handler] to forward DNS queries to a
@@ -60,9 +61,8 @@ func (h *Handler) ServeDNS(ctx context.Context, wrt dns.ResponseWriter, msg *dns
 
 	clientProto := requestProto(wrt)
 	logger := h.logger.WithLazy(
-		zap.Stringer("data", msg),
+		zap.Object("data", loggedMsg{msg}),
 		zap.String("proto", clientProto),
-		zap.String("question", requestQuestion(msg).Name),
 		zap.Stringer("local_addr", wrt.LocalAddr()),
 		zap.Stringer("remote_addr", wrt.RemoteAddr()),
 	)
@@ -80,8 +80,8 @@ func (h *Handler) ServeDNS(ctx context.Context, wrt dns.ResponseWriter, msg *dns
 
 		resp, err = ups.Exchange(ctx, msg, clientProto)
 		if err != nil {
-			// Use the base logger to avoid dumping the full DNS message on each upstream failure.
-			h.logger.Warn("dns request to upstream failed", zap.String("question", requestQuestion(msg).Name), zap.String("upstream", ups.Addr()), zap.Error(err))
+			// Use the base logger to log the question only on each upstream failure.
+			h.logger.Warn("dns request to upstream failed", zap.String("question", loggedName(msg)), zap.String("upstream", ups.Addr()), zap.Error(err))
 
 			// Kick off health check to see if the upstream is broken, so that
 			// further requests try healthy upstreams first.
@@ -112,7 +112,7 @@ func (h *Handler) ServeDNS(ctx context.Context, wrt dns.ResponseWriter, msg *dns
 	}
 
 	if !matchResponse(msg, resp) {
-		logger.Warn("dns response didn't match", zap.Stringer("data", resp))
+		logger.Warn("dns response didn't match", zap.Object("response", loggedMsg{resp}))
 
 		return dns.RcodeFormatError, nil
 	}
@@ -123,9 +123,52 @@ func (h *Handler) ServeDNS(ctx context.Context, wrt dns.ResponseWriter, msg *dns
 		logger.Warn("error writing dns response", zap.Error(err))
 	}
 
-	logger.Debug("dns response", zap.Stringer("data", resp))
+	logger.Debug("dns response", zap.Object("response", loggedMsg{resp}))
 
 	return dns.RcodeSuccess, nil
+}
+
+// maxLoggedNameLen is the maximum length of a logged name.
+//
+// A name is at most 255 bytes on the wire, but its presentation format escapes
+// non-printable bytes as \DDD, so it can print as about a thousand characters.
+const maxLoggedNameLen = 128
+
+// loggedName returns the name of the first question of msg, truncated for logging.
+func loggedName(msg *dns.Msg) string {
+	name := requestQuestion(msg).Name
+	if len(name) > maxLoggedNameLen {
+		name = name[:maxLoggedNameLen] + "..."
+	}
+
+	return name
+}
+
+// loggedMsg logs a fixed-size summary of a DNS message.
+//
+// Messages come from clients and upstreams, so [dns.Msg.String] must not be used to log them:
+// its output size is unbounded, and it is built in quadratic time.
+type loggedMsg struct {
+	msg *dns.Msg
+}
+
+// MarshalLogObject implements [zapcore.ObjectMarshaler].
+func (m loggedMsg) MarshalLogObject(enc zapcore.ObjectEncoder) error {
+	if m.msg == nil {
+		return nil
+	}
+
+	q := requestQuestion(m.msg)
+
+	enc.AddUint16("id", m.msg.Id)
+	enc.AddString("rcode", dns.RcodeToString[m.msg.Rcode])
+	enc.AddString("name", loggedName(m.msg))
+	enc.AddString("type", dns.Type(q.Qtype).String())
+	enc.AddInt("answer", len(m.msg.Answer))
+	enc.AddInt("authority", len(m.msg.Ns))
+	enc.AddInt("additional", len(m.msg.Extra))
+
+	return nil
 }
 
 // orderUpstreams returns healthy upstreams first, preserving the configured order within each group.
