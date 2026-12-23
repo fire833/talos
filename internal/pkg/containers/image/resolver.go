@@ -125,12 +125,15 @@ func RegistryHosts(reg cri.Registries) docker.RegistryHosts {
 				}
 			}
 
+			// Token requests share the connection pool, but their bodies are capped.
+			authClient := &http.Client{Transport: &limitBodyTransport{base: client.Transport, limit: maxTokenResponseSize}}
+
 			uu := u
 
 			registries = append(registries, docker.RegistryHost{
 				Client: client,
 				Authorizer: docker.NewDockerAuthorizer(
-					docker.WithAuthClient(client),
+					docker.WithAuthClient(authClient),
 					docker.WithAuthCreds(func(host string) (string, string, error) {
 						if registryAuthConfig == nil {
 							return "", "", nil
